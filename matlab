@@ -4,123 +4,321 @@
   %Hazarika, B. B., Gupta, D., & Borah, P. (2023). Fuzzy twin support vector machine based on affinity and class probability for class imbalance learning. Knowledge and Information Systems, 65(12), 5259-5288.
   %Hazarika, B. B., & Gupta, D. (2023). Affinity based fuzzy kernel ridge regression classifier for binary class imbalance learning. Engineering Applications of Artificial Intelligence, 117, 105544.
   
-  
-  function [results,time]=ACFTRVFL(train,test,L,IR,c1,mu,alph,w_vec,b_vec)
-    [no_input,no_col]=size(train);
-    obs = train(:,no_col); 
-   % [no_input,no_col] = size(train);
-    x1 = train(:,1:no_col-1);
-    y1 = train(:,no_col);
-    [no_test,no_col] = size(test);
-    xtest = test(:,1:no_col-1);
-    ytest = test(:,no_col);
-    xtest0 = xtest;
-    s = affinity_probability(x1, y1, IR, alph, 'rbf', mu);%%Affinity and class probability based membership assigned
-    train1 = [];
-    train2 = [];
-     S1=[];
-    S2=[];
+function [results, time]=RVFL_train_val(train, test, type,IR,L, c, mu,alph, w_vec, b_vec)
+trainX = train(:, 1:end-1);
+trainY = train(:, end);
+testX = test(:, 1:end-1);
+testY = test(:, end);
+mv = affinity_probability(trainX, trainY, IR, alph, 'rbf', mu);
+%%%%AFFINITY AND CLASS PROBABILITY BASED MEMBERSHIP%%%%
 
-   for i = 1:no_input
-        if(obs(i) == 1)
-            train1 = [train1;x1(i,1:no_col-1)];
-            S1 = [S1;s(i,:)];
-        else
-            train2 = [train2;x1(i,1:no_col-1)];
-            S2 = [S2;s(i,:)];
-        end;
-    end;
+S = diag(mv);
 
-    x1 = [train1 ; train2];   %matrix of 
+link=true;
+mode=1;
+Scale=1;
+Scalemode=1;
 
-    c2 = c1;
-    c3=10^-4;
-	c4 = c3;
-    [m1,n_att] = size(train1);
-    U = zeros(m1,L); %let row=100,column=20
-    tic
-     for i=1:m1
-        for j=1:L
-            prod = train1(i,:) * w_vec(:,j) + b_vec(j);
-            U(i,j) = U(i,j) + 1.0 / ( 1.0 + exp(-prod) );    % using sigmoid function
-%           U(i,j) = sqrt(norm(train1(i,:)'-w_vec(:,j))^2+b_vec(j)^2);		%multiquard
-%			U(i,j) = exp( - b_vec(j) * norm ( train1(i,:)' - w_vec(:,j) )^2 );	%RBF
-        end
-    end
-    U=[U train1];
-    [m2,n_att] = size(train2);
-    V = zeros(m2,L);
-    for i=1:m2
-        for j=1:L
-            prod = train2(i,:) * w_vec(:,j) + b_vec(j);
-            V(i,j) = V(i,j) + 1.0 / ( 1.0 + exp(-prod) );    % using sigmoid function
-%           V(i,j) = sqrt(norm(train2(i,:)'-w_vec(:,j))^2+b_vec(j)^2);		%multiquard
-%			V(i,j) = exp( - b_vec(j) * norm ( train2(i,:)' - w_vec(:,j) )^2 );	%RBF
-        end
-    end
-	
-	V=[V train2];
- 	[m,n_att] = size(x1);
-    e1 = ones(m1,1);
-    e2 = ones(m2,1);   
-    lowb1=zeros(m2,1);
-    lowb2=zeros(m1,1);
-    upb1 = c1*S2;
-    upb2 = c2*S1;
-    m=m1+m2;
-    H=U;
-    G=V;
-    HTH = H' * H;
-    invHTH = inv(HTH + c3 * speye(L+n_att) );
-    GINVGT = G * invHTH * G';
-    GINVGT=(GINVGT+GINVGT')/2;
-    GTG = G' * G;
-    invGTG = inv (GTG + c4 * speye(L+n_att));
-    HINVHT = H * invGTG * H';
-    HINVHT = (HINVHT+HINVHT')/2;
-       f1 = -e2';
-       f2 = -e1';
+U_trainY = unique(trainY);
+nclass = numel(U_trainY);
+trainY_temp = zeros(numel(trainY),nclass);
+% 0-1 coding for the target 
+
+for i=1:nclass
+    idx = trainY == U_trainY(i);
     
-    u1 = quadprog(GINVGT,f1,[],[],[],[],lowb1,upb1);%this is the difference between TRVFL2 and TRVFL1
-    u2 = quadprog(HINVHT,f2,[],[],[],[],lowb2,upb2);%this is the difference between TRVFL2 and TRVFL1
-    time= toc
-    beta1 = - invHTH * G' *u1;
-    beta2 =  invGTG * H' *u2;
-    time=toc;
+    trainY_temp(idx,i) = 1;
+end
 
-    [n_att,L] = size(w_vec);
-    [no_test_input,n_att] = size(xtest0);
-   I=zeros(no_test_input,L);
-    for i=1:no_test_input
-         for j=1:L
-             prod = xtest0(i,:) * w_vec(:,j) + b_vec(j);
-             I(i,j)=I(i,j) + 1.0 / ( 1.0 + exp(-prod) );  % formula of sigmoid function
+[Nsample,Nfea] = size(trainX);
+N = L;
+Weight = w_vec;
+Bias = b_vec';
+
+tic
+
+Bias_train = repmat(Bias,Nsample,1);
+H = trainX*Weight + Bias_train;
+
+switch lower(type)
+    case {'sig','sigmoid'}
+      
+        if Scale
+          
+            Saturating_threshold=[-4.6,4.6];
+            Saturating_threshold_activate=[0,1];
+            if Scalemode==1;
+         
+           [H,k,b]=Scale_feature(H,Saturating_threshold,Scale);
+            elseif Scalemode==2
+                
+           [H,k,b]=Scale_feature_separately(H,Saturating_threshold,Scale);
+            end
+			else 
+% 		k=1;
+% 		b=0;
+        end
+        H = 1 ./ (1 + exp(-H));
+    case {'sin','sine'}
+       
+         
+        if Scale
+   
+           Saturating_threshold=[-pi/2,pi/2];
+           Saturating_threshold_activate=[-1,1];
+           if Scalemode==1
+               
+            [H,k,b]=Scale_feature(H,Saturating_threshold,Scale);
+          elseif Scalemode==2
+            [H,k,b]=Scale_feature_separately(H,Saturating_threshold,Scale);
+           end
+        end
+        H = sin(H);    
+    case {'hardlim'}
+        
+        H = double(hardlim(H));
+    case {'tribas'}
+       
+         if Scale
+          
+            Saturating_threshold=[-1,1];
+            Saturating_threshold_activate=[0,1];
+            if Scalemode==1
+         
+            [H,k,b]=Scale_feature(H,Saturating_threshold,Scale);
+            elseif Scalemode==2
+         
+             [H,k,b]=Scale_feature_separately(H,Saturating_threshold,Scale);
+            end
+        end
+        H = tribas(H);
+    case {'radbas'}
+       
+        if Scale
+           
+            Saturating_threshold=[-2.1,2.1];
+            Saturating_threshold_activate=[0,1];
+            if Scalemode==1
+          
+            [H,k,b]=Scale_feature(H,Saturating_threshold,Scale);
+           elseif Scalemode==2
+          
+            [H,k,b]=Scale_feature_separately(H,Saturating_threshold,Scale);
+            end
+        end
+        H = radbas(H);
+           
+    case {'sign'}
+        H = sign(H);
+    
+    case {'multi','multiquadratic'}
+        
+        no_input = size(trainX,1);
+        no_hidden = size(w_vec,2);
+        H = zeros(no_input,no_hidden);
+        
+        for i=1:no_input
+            for j=1:no_hidden
+                H(i,j) = sqrt(norm(trainX(i,:)'-w_vec(:,j))^2+b_vec(j)^2); % multiquard
+            end
+        end
+      
+        if Scale
+            Saturating_threshold = [0, 1];
+            Saturating_threshold_activate = [0, 1];
+            
+            if Scalemode == 1
+                [H,k,b] = Scale_feature(H, Saturating_threshold, Scale);
+            elseif Scalemode == 2
+                [H,k,b] = Scale_feature_separately(H,Saturating_threshold, Scale);
+            end
+        else
+%             k = 1;
+%             b = 0;
+        end
+end
+
+if link
+    
+    switch Scalemode
+        case 1
+            trainX_temp = trainX.*k+b;
+            H = [H, trainX_temp];
+        case 2
+            [trainX_temp,ktr,btr] = Scale_feature_separately(trainX, Saturating_threshold_activate, Scale);
+            H = [H, trainX_temp];
+        otherwise
+            H=[H, trainX];
+    end
+end
+
+H(isnan(H))=0;
+
+if mode==2
+    beta = pinv(H)*trainY_temp;
+
+elseif mode==1
+        
+    C = c;
+    
+    if N<Nsample
+		beta = H'*(( ( H * H' )+( S/C )) \ trainY_temp);
+
+       
+    else
+        beta=H'*((eye(size(H,1))/C+H* H') \ trainY_temp);
+       
+    end
+else
+        error('Unsupport mode, only Regularized least square and Moore-Penrose pseudoinverse are allowed. ');
+end
+
+time = toc;
+
+Bias_test = repmat(Bias, numel(testY), 1);
+H_test = testX*Weight + Bias_test;
+
+switch lower(type)
+    case {'sig','sigmoid'}
+        if Scale
+            H_test=H_test.*k+b;
+        elseif Scalemode==2
+            nSamtest=size(H_test,1);
+            kt=repmat(k,nSamtest,1);
+            bt=repmat(b,nSamtest,1);
+            H_test=H_test.*kt+bt;
+        end
+        H_test = 1 ./ (1 + exp(-H_test));
+        
+    case {'sin','sine'}
+       
+       if Scale
+           if Scalemode==1
+            H_test=H_test.*k+b;
+           elseif Scalemode==2
+            nSamtest=size(H_test,1); 
+            kt=repmat(k,nSamtest,1);
+            bt=repmat(b,nSamtest,1);
+            H_test=H_test.*kt+bt;
+           end
+        end
+        H_test = sin(H_test);    
+    case {'hardlim'}
+       
+        H_test = double(hardlim(H_test));
+    case {'tribas'}
+       
+          if Scale
+              if Scalemode==1
+            H_test=H_test.*k+b;
+             elseif Scalemode==2
+            nSamtest=size(H_test,1); 
+            kt=repmat(k,nSamtest,1);
+            bt=repmat(b,nSamtest,1);
+            H_test=H_test.*kt+bt;
+              end
          end
-    end 
-    I=[I xtest0];
-    ytest1 = I * beta1 ;
-    ytest2 = I * beta2;
+        H_test = tribas(H_test);
+    case {'radbas'}
+       
+       
+          if Scale
+              if Scalemode==1
+                H_test=H_test.*k+b;
+              elseif Scalemode==2
+              nSamtest=size(H_test,1); 
+              kt=repmat(k,nSamtest,1);
+              bt=repmat(b,nSamtest,1);
+              H_test=H_test.*kt+bt;
+              end
+         end
+        H_test = radbas(H_test);
+     case {'sign'}
+         
+        H_test = sign(H_test);
     
-    for i = 1 : size(ytest1,1)
-        if abs(ytest1(i)) < abs(ytest2(i))
-            classifier(i) = 1;
+    case {'multi','multiquadratic'}
+        
+        no_input = size(testX,1);
+        no_hidden = size(w_vec,2);
+        H_test = zeros(no_input,no_hidden);
+        
+        for i=1:no_input
+            for j=1:no_hidden
+                H_test(i,j) = sqrt(norm(testX(i,:)'-w_vec(:,j))^2 + b_vec(j)^2); % multiquard
+            end
+        end
+      
+        if Scale
+            Saturating_threshold = [0, 1];
+            Saturating_threshold_activate = [0, 1];
+            
+            if Scalemode == 1
+                [H_test, k, b] = Scale_feature(H_test, Saturating_threshold, Scale);
+            elseif Scalemode == 2
+                [H_test, k, b] = Scale_feature_separately(H_test, Saturating_threshold, Scale);
+            end
         else
-            classifier(i) = -1;
-        end;
-    end;
-%-----------------------------
-match = 0.;
-classifier = classifier';
-for i = 1:size(ytest1,1)
-    if(classifier(i) == ytest(i))
-        match = match+1;
-    end;
-end;
-[results]=resultsall(ytest,classifier);%tried
-accuracy=match/size(ytest,1)*100
+            k = 1;
+            b = 0;
+        end
+                        
+end
+ 
 
-    
-    
+if link
+    switch Scalemode
+        case 1
+            testX_temp = testX.*k + b;
+            H_test=[H_test, testX_temp];
+        case 2
+            nSamtest=size(H_test,1); 
+            kt=repmat(ktr,nSamtest,1);
+            bt=repmat(btr,nSamtest,1);
+            testX_temp=testX.*kt+bt;   
+            H_test=[H_test,testX_temp]; 
+        otherwise
+            H_test=[H_test, testX];
+    end
+end
+
+H_test(isnan(H_test))=0;
+testY_temp = H_test * beta;
+Yt_temp = zeros(numel(testY), 1);
+
+for i=1:numel(testY)
+    [maxvalue,idx] = max( testY_temp(i, :) );
+    Yt_temp(i) = U_trainY( idx );
+end
+accuracy = length( find( Yt_temp==testY ) ) / numel(testY) * 100;
+
+[results]=resultsall(testY,Yt_temp);
+results = results';
+end
+function [Output,k,b]=Scale_feature(Input,Saturating_threshold,ratio)
+Min_value=min(min(Input));
+Max_value=max(max(Input));
+min_value=Saturating_threshold(1)*ratio;
+max_value=Saturating_threshold(2)*ratio;
+k=(max_value-min_value)/(Max_value-Min_value);
+b=(min_value*Max_value-Min_value*max_value)/(Max_value-Min_value);
+Output=Input.*k+b;
+end
+function [Output,k,b]=Scale_feature_separately(Input,Saturating_threshold,ratio)
+nNeurons=size(Input,2);
+k=zeros(1,nNeurons);
+b=zeros(1,nNeurons);
+Output=zeros(size(Input));
+min_value=Saturating_threshold(1)*ratio;
+max_value=Saturating_threshold(2)*ratio;
+for i=1:nNeurons
+Min_value=min(Input(:,i));
+Max_value=max(Input(:,i));
+k(i)=(max_value-min_value)/(Max_value-Min_value);
+b(i)=(min_value*Max_value-Min_value*max_value)/(Max_value-Min_value);
+Output(:,i)=Input(:,i).*k(i)+b(i);
+end
+end
     
     
     
